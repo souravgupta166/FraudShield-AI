@@ -6,7 +6,7 @@ import httpx
 import streamlit as st
 import streamlit.components.v1 as components
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+API_BASE_URL = os.getenv("API_BASE_URL", "https://fraudshield-ai-zqas.onrender.com").rstrip("/")
 USER_NAME = os.getenv("FRAUDSHIELD_USER", "Sourav")
 DEMO_TXID = "64a24d399c4302373531a40bbd87fa9d1b4dc0d4699b573cbd43a9269a00a87e"
 
