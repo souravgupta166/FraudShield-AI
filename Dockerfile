@@ -1,16 +1,14 @@
 
 FROM python:3.12-slim
 
-# Python configuration
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PYTHONPATH=/app
 
-# Application directory
 WORKDIR /app
 
-# Create non-root application user
+# Create a non-root application user
 RUN groupadd --system app && \
     useradd --system --gid app --create-home app
 
@@ -19,11 +17,11 @@ COPY requirements.txt .
 
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy project configuration
+# Copy configuration files
 COPY pytest.ini .
 COPY alembic.ini .
 
-# Copy application source
+# Copy application directories
 COPY db ./db
 COPY api ./api
 COPY app ./app
@@ -34,8 +32,8 @@ COPY tests ./tests
 # Run as non-root user
 USER app
 
-# API port
+# Expose application port
 EXPOSE 8000
 
-# Start FastAPI
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Apply database migrations, then start FastAPI
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn api.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
