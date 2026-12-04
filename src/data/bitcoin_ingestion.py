@@ -121,6 +121,27 @@ def ingest_confirmed_transaction(
         _resolve_block_metadata(block_hash, client, block_data)
     )
 
+    # A prior page attempt may have committed this transaction before its
+    # block cursor advanced. Its transaction, inputs and outputs were saved
+    # atomically, so do not create another ingestion run for the same block.
+    with session_factory() as session:
+        existing = session.get(BitcoinTransaction, txid)
+        if (
+            existing is not None
+            and existing.status == "confirmed"
+            and existing.block_hash == block_hash
+        ):
+            return {
+                "run_id": None,
+                "txid": txid,
+                "block_hash": block_hash,
+                "block_height": block_height,
+                "inputs_saved": 0,
+                "outputs_saved": 0,
+                "accounting": accounting,
+                "status": "already_ingested",
+            }
+
     run_id = uuid.uuid4()
 
     # Record the ingestion attempt independently so failures are retained.

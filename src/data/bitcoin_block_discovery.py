@@ -137,3 +137,47 @@ def discover_recent_canonical_blocks(
         )
 
     return discovered
+
+
+
+def discover_incomplete_canonical_blocks(
+    session_factory,
+    limit: int = 100,
+    exclude_hashes: set[str] | None = None,
+) -> list[dict]:
+    """Return older incomplete canonical blocks, oldest first.
+
+    Canonicality is re-verified against the live Bitcoin API by
+    process_block_page before any transaction is ingested.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("Backlog limit must be a positive integer")
+
+    exclude_hashes = exclude_hashes or set()
+
+    with session_factory() as session:
+        blocks = session.scalars(
+            select(BitcoinBlock)
+            .where(
+                BitcoinBlock.is_canonical.is_(True),
+                BitcoinBlock.ingestion_status.in_(
+                    ("discovered", "processing", "partial", "failed")
+                ),
+                BitcoinBlock.next_transaction_index < BitcoinBlock.tx_count,
+                BitcoinBlock.block_hash.notin_(exclude_hashes)
+                if exclude_hashes else True,
+            )
+            .order_by(BitcoinBlock.height.asc())
+            .limit(limit)
+        ).all()
+
+        return [
+            {
+                "height": block.height,
+                "block_hash": block.block_hash,
+                "tx_count": block.tx_count,
+                "is_canonical": True,
+                "replaced_block_hashes": [],
+            }
+            for block in blocks
+        ]

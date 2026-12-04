@@ -89,3 +89,53 @@ def test_block_upsert_preserves_existing_canonical_status():
 
     assert "is_canonical" in insert_clause
     assert "is_canonical" not in update_clause
+# Regression test for duplicate Bitcoin ingestion
+
+def test_already_ingested_transaction_does_not_create_another_run():
+    from types import SimpleNamespace
+
+    from src.data.bitcoin_ingestion import ingest_confirmed_transaction
+    from src.data.database_models import BitcoinTransaction
+
+    txid = "d" * 64
+    existing = SimpleNamespace(
+        status="confirmed",
+        block_hash=BLOCK_HASH,
+    )
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, model, key):
+            assert model is BitcoinTransaction
+            assert key == txid
+            return existing
+
+    class FakeSessionFactory:
+        def __call__(self):
+            return FakeSession()
+
+    transaction = SimpleNamespace(
+        txid=txid,
+        status={"confirmed": True, "block_hash": BLOCK_HASH},
+        model_dump=lambda **kwargs: {
+            "vin": [{"prevout": {"value": 10000}}],
+            "vout": [{"value": 9000}],
+            "fee": 1000,
+        },
+    )
+
+    result = ingest_confirmed_transaction(
+        transaction=transaction,
+        session_factory=FakeSessionFactory(),
+        client=FakeClient(),
+        block_data=VALID_BLOCK,
+    )
+
+    assert result["status"] == "already_ingested"
+    assert result["run_id"] is None
+    assert result["txid"] == txid

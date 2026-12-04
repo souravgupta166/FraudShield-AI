@@ -5,7 +5,10 @@ from typing import Callable
 
 from sqlalchemy import update
 
-from src.data.bitcoin_block_discovery import discover_recent_canonical_blocks
+from src.data.bitcoin_block_discovery import (
+    discover_recent_canonical_blocks,
+    discover_incomplete_canonical_blocks,
+)
 from src.data.bitcoin_block_processor import process_block_page
 from src.data.database_models import BitcoinBlock
 from src.data.mempool_client import MempoolClient
@@ -54,12 +57,21 @@ def run_ingestion_cycle(
         scan_depth=config.scan_depth,
     )
 
+    recent_blocks = list(reversed(discovered))
+    recent_hashes = {item["block_hash"] for item in discovered}
+
+    backlog = discover_incomplete_canonical_blocks(
+        session_factory=session_factory,
+        limit=max(100, config.max_pages_per_cycle * 20),
+        exclude_hashes=recent_hashes,
+    )
+
     pages_processed = 0
     transactions_processed = 0
     failed_blocks = []
 
-    # Newest first, but rotate across all discovered blocks.
-    active_blocks = list(reversed(discovered))
+    # Keep recent blocks responsive while steadily draining the oldest backlog.
+    active_blocks = recent_blocks + backlog
 
     while active_blocks and pages_processed < config.max_pages_per_cycle:
         if stop_event.is_set():

@@ -1,5 +1,9 @@
 
 from fastapi import FastAPI, HTTPException, Depends, Path
+import httpx
+
+from src.data.mempool_client import MempoolClient
+from src.data.bitcoin_ingestion import ingest_confirmed_transaction
 from sqlalchemy import create_engine, text, func, union
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,6 +22,8 @@ from src.data.database_models import (
 
 from src.graph.bitcoin_transaction_graph import (
     build_bitcoin_transaction_graph,
+    build_bitcoin_transaction_neighborhood,
+    build_bitcoin_address_neighborhood,
     outpoint_node_id,
     transaction_node_id,
 )
@@ -209,11 +215,67 @@ def get_bitcoin_transaction(
     )
 
     if transaction is None:
+        try:
+            with MempoolClient() as client:
+                live_transaction = client.get_transaction(normalized_txid)
 
-        raise HTTPException(
-            status_code=404,
-            detail="Bitcoin transaction not found"
-        )
+                if live_transaction.txid != normalized_txid:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Bitcoin provider returned a mismatched transaction ID",
+                    )
+
+                if live_transaction.status.get("confirmed") is not True:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "This transaction is currently unconfirmed. "
+                            "Live mempool transaction persistence is not yet supported."
+                        ),
+                    )
+
+                ingest_confirmed_transaction(
+                    transaction=live_transaction,
+                    session_factory=SessionLocal,
+                    client=client,
+                )
+
+            db.expire_all()
+            transaction = db.get(BitcoinTransaction, normalized_txid)
+
+            if transaction is None:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Transaction ingestion completed but the record could not be retrieved.",
+                )
+
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Transaction not found on Bitcoin mainnet.",
+                )
+            raise HTTPException(
+                status_code=502,
+                detail="Bitcoin data provider returned an HTTP error.",
+            )
+        except httpx.RequestError:
+            raise HTTPException(
+                status_code=503,
+                detail="Unable to reach the Bitcoin data provider. Please try again.",
+            )
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Bitcoin transaction data could not be validated: {str(exc)}",
+            )
+        except SQLAlchemyError:
+            raise HTTPException(
+                status_code=503,
+                detail="Unable to save the transaction to the database.",
+            )
 
     inputs = (
         db.query(BitcoinTransactionInput)
@@ -408,7 +470,7 @@ def get_bitcoin_transaction_investigation(
     # 2. Build observed UTXO graph
     # --------------------------------------------------
 
-    graph = build_bitcoin_transaction_graph(db)
+    graph = build_bitcoin_transaction_neighborhood(db, normalized_txid)
     tx_node = transaction_node_id(normalized_txid)
 
     input_outpoints = set()
@@ -481,18 +543,59 @@ def get_bitcoin_transaction_investigation(
     # --------------------------------------------------
 
     address_activity = []
+    activity_threshold = GraphRiskThresholds().high_address_transaction_count
 
     for address in sorted(input_addresses | output_addresses):
-        observed_count = get_address_transaction_count(
-            graph,
-            address,
+        # Match the full-graph semantics: count distinct transactions
+        # associated through either an output or a spent previous output.
+        address_output_records = (
+            db.query(BitcoinTransactionOutput)
+            .filter(BitcoinTransactionOutput.address == address)
+            .all()
         )
 
-        address_findings = evaluate_graph_indicators(
-            graph,
-            thresholds=GraphRiskThresholds(),
-            address_filter=address,
+        address_input_records = (
+            db.query(BitcoinTransactionInput)
+            .filter(BitcoinTransactionInput.prevout_address == address)
+            .all()
         )
+
+        observed_transaction_ids = sorted({
+            record.txid
+            for record in address_output_records + address_input_records
+            if record.txid
+        })
+        observed_count = len(observed_transaction_ids)
+
+        address_findings = []
+
+        if observed_count >= activity_threshold:
+            address_findings.append(
+                {
+                    "indicator_code": "high_observed_address_activity",
+                    "category": "graph_activity",
+                    "severity": "informational",
+                    "title": "High observed address activity",
+                    "description": (
+                        "The address is associated with a relatively large "
+                        "number of distinct transactions in the collected graph."
+                    ),
+                    "evidence": {
+                        "address": address,
+                        "distinct_observed_transaction_count": observed_count,
+                        "threshold": activity_threshold,
+                        "observed_transaction_ids": observed_transaction_ids,
+                        "dataset_scope": "all_stored_transactions",
+                        "block_height_filter": None,
+                    },
+                    "caveat": (
+                        "High address activity can reflect legitimate exchange, "
+                        "custodial, payment-processing or wallet operations. "
+                        "The graph covers only collected records and does not "
+                        "establish address ownership or illicit activity."
+                    ),
+                }
+            )
 
         address_activity.append(
             {
@@ -934,7 +1037,7 @@ def get_bitcoin_address_graph_risk(
     ),
     db: Session = Depends(get_db),
 ):
-    graph = build_bitcoin_transaction_graph(db)
+    graph = build_bitcoin_address_neighborhood(db, address)
 
     observed_transaction_count = get_address_transaction_count(
         graph,
@@ -960,8 +1063,8 @@ def get_bitcoin_address_graph_risk(
                 "block_height_filter"
             ),
             "stored_transaction_count": graph.graph.get(
-                "transaction_count",
-                0,
+                "stored_transaction_count",
+                graph.graph.get("transaction_count", 0),
             ),
             "graph_address_count": graph.graph.get(
                 "address_count",

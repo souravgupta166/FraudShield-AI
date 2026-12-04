@@ -209,3 +209,61 @@ def test_rejects_invalid_block_status():
         )
 
     assert session_factory.sessions == []
+
+
+def test_incomplete_canonical_discovery_filters_and_orders_backlog():
+    from sqlalchemy.dialects import postgresql
+
+    from src.data.bitcoin_block_discovery import (
+        discover_incomplete_canonical_blocks,
+    )
+
+    oldest = SimpleNamespace(
+        height=976418,
+        block_hash="a" * 64,
+        tx_count=7117,
+    )
+    newer = SimpleNamespace(
+        height=976421,
+        block_hash="b" * 64,
+        tx_count=2770,
+    )
+
+    captured = {}
+
+    class FakeScalars:
+        def all(self):
+            return [oldest, newer]
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def scalars(self, statement):
+            captured["statement"] = statement
+            return FakeScalars()
+
+    result = discover_incomplete_canonical_blocks(
+        session_factory=lambda: FakeSession(),
+        limit=20,
+        exclude_hashes={"c" * 64},
+    )
+
+    sql = str(
+        captured["statement"].compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+
+    assert "is_canonical IS true" in sql
+    assert "next_transaction_index < bitcoin_blocks.tx_count" in sql
+    assert "976" not in sql
+    assert "ORDER BY bitcoin_blocks.height ASC" in sql
+    assert "LIMIT 20" in sql
+    assert "c" * 64 in sql
+    assert [block["height"] for block in result] == [976418, 976421]
+    assert all(block["is_canonical"] for block in result)

@@ -12,6 +12,15 @@ BLOCK_2 = "2" * 64
 BLOCK_3 = "3" * 64
 
 
+@pytest.fixture(autouse=True)
+def empty_backlog_by_default(monkeypatch):
+    monkeypatch.setattr(
+        worker,
+        "discover_incomplete_canonical_blocks",
+        lambda **kwargs: [],
+    )
+
+
 @pytest.fixture
 def config():
     return WorkerConfig(

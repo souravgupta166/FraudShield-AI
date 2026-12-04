@@ -60,17 +60,18 @@ def test_bitcoin_address_graph_risk_with_finding(monkeypatch):
 
     fake_graph = SimpleNamespace(
         graph={
-            "dataset_scope": "all_stored_transactions",
+            "dataset_scope": "address_neighborhood",
             "block_height_filter": None,
-            "transaction_count": 12,
+            "transaction_count": 6,
+            "stored_transaction_count": 12,
             "address_count": 8,
         }
     )
 
     monkeypatch.setattr(
         api_module,
-        "build_bitcoin_transaction_graph",
-        lambda db: fake_graph,
+        "build_bitcoin_address_neighborhood",
+        lambda db, requested_address: fake_graph,
     )
     monkeypatch.setattr(
         api_module,
@@ -101,7 +102,7 @@ def test_bitcoin_address_graph_risk_with_finding(monkeypatch):
     assert data["address"] == address
     assert data["network"] == "bitcoin"
     assert data["observed_transaction_count"] == 6
-    assert data["graph_scope"]["dataset_scope"] == "all_stored_transactions"
+    assert data["graph_scope"]["dataset_scope"] == "address_neighborhood"
     assert data["graph_scope"]["stored_transaction_count"] == 12
     assert len(data["findings"]) == 1
     assert data["findings"][0]["indicator"] == (
@@ -117,17 +118,18 @@ def test_bitcoin_address_graph_risk_without_findings(monkeypatch):
 
     fake_graph = SimpleNamespace(
         graph={
-            "dataset_scope": "all_stored_transactions",
+            "dataset_scope": "address_neighborhood",
             "block_height_filter": None,
-            "transaction_count": 12,
+            "transaction_count": 2,
+            "stored_transaction_count": 12,
             "address_count": 8,
         }
     )
 
     monkeypatch.setattr(
         api_module,
-        "build_bitcoin_transaction_graph",
-        lambda db: fake_graph,
+        "build_bitcoin_address_neighborhood",
+        lambda db, requested_address: fake_graph,
     )
     monkeypatch.setattr(
         api_module,
@@ -266,8 +268,8 @@ def test_bitcoin_transaction_investigation_success(monkeypatch):
     )
     monkeypatch.setattr(
         api_module,
-        "build_bitcoin_transaction_graph",
-        lambda db: graph,
+        "build_bitcoin_transaction_neighborhood",
+        lambda db, requested_txid: graph,
     )
     monkeypatch.setattr(
         api_module,

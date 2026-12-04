@@ -179,7 +179,12 @@ def render_match(match):
 
 
 # ---------- sidebar ----------
-PAGES = {"Network Monitoring": "◈  Network monitoring", "Investigations": "⌕  Investigations"}
+PAGES = {
+    "Transaction Investigation": "⌕  Transaction investigation",
+    "Risk Intelligence": "◈  Risk intelligence",
+    "AML & Sanctions Screening": "◎  AML & sanctions screening",
+    "Network Monitoring": "▦  Network monitoring",
+}
 with st.sidebar:
     st.markdown(
         '<div class="fs-brand"><div class="fs-logo">🛡</div><div><b>FraudShield AI</b><span>Bitcoin intelligence</span></div></div>',
@@ -331,7 +336,7 @@ def render_monitor():
 def render_transaction_tab():
     st.markdown(
         '<div class="fs-help"><strong>Try a live investigation</strong><br>'
-        '<span style="color:#8e97a3">Paste a Bitcoin transaction ID, or load the verified example stored in this demo.</span></div>',
+        '<span style="color:#8e97a3">Paste a Bitcoin transaction ID, or load an example transaction from Bitcoin mainnet.</span></div>',
         unsafe_allow_html=True,
     )
 
@@ -360,7 +365,7 @@ def render_transaction_tab():
                 try:
                     r = httpx.get(f"{API_BASE_URL}/api/v1/bitcoin/transactions/{txid}/investigation", timeout=30.0)
                     if r.status_code == 404:
-                        st.error("Transaction not found in the FraudShield database.")
+                        st.error("Transaction not found on Bitcoin mainnet.")
                     elif r.status_code != 200:
                         st.error(f"Investigation request failed: HTTP {r.status_code}")
                         st.code(r.text[:1500])
@@ -424,12 +429,24 @@ def render_transaction_tab():
     c[2].metric("OFAC address matches", sanctions.get("matched_address_count", 0))
 
     st.subheader("Transaction structure")
-    c = st.columns(5)
-    c[0].metric("Inputs", summary.get("input_count", "—"))
-    c[1].metric("Outputs", summary.get("output_count", "—"))
-    c[2].metric("Accounting complete", "Yes" if summary.get("accounting_complete") else "No")
-    c[3].metric("Known input (sats)", fmt(summary.get("known_input_total_sats")))
-    c[4].metric("Total output (sats)", fmt(summary.get("total_output_sats")))
+
+    structure_cols = st.columns(3)
+    structure_cols[0].metric("Inputs", summary.get("input_count", "—"))
+    structure_cols[1].metric("Outputs", summary.get("output_count", "—"))
+    structure_cols[2].metric(
+        "Accounting complete",
+        "Yes" if summary.get("accounting_complete") else "No",
+    )
+
+    value_cols = st.columns(2)
+    value_cols[0].metric(
+        "Known input total (sats)",
+        fmt(summary.get("known_input_total_sats")),
+    )
+    value_cols[1].metric(
+        "Total output (sats)",
+        fmt(summary.get("total_output_sats")),
+    )
 
     st.subheader("Explainable risk indicators")
     if findings:
@@ -569,6 +586,144 @@ def render_investigations():
         render_sanctions_tab()
 
 
+
+# ---------- risk intelligence ----------
+def render_risk_intelligence():
+    st.markdown(
+        '<div class="fs-h">Address risk intelligence</div>'
+        '<div class="fs-sub">Explore observed Bitcoin UTXO graph activity and evidence-backed investigation indicators.</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        '<div class="fs-help"><strong>Investigate a Bitcoin address</strong><br>'
+        '<span style="color:#8e97a3">Analysis is limited to transactions and UTXO relationships currently stored by FraudShield.</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.form("graph_risk_search"):
+        address = st.text_input(
+            "Bitcoin address",
+            placeholder="Enter a Bitcoin address",
+            max_chars=90,
+            key="risk_address_input",
+        ).strip()
+        submitted = st.form_submit_button("Analyse address activity", use_container_width=True)
+
+    if submitted:
+        if not 14 <= len(address) <= 90 or not address.isalnum():
+            st.error("Enter a valid-looking alphanumeric Bitcoin address.")
+        else:
+            with st.spinner("Analysing observed address relationships..."):
+                try:
+                    response = httpx.get(
+                        f"{API_BASE_URL}/api/v1/bitcoin/addresses/{address}/graph-risk",
+                        timeout=30.0,
+                    )
+                    if response.status_code != 200:
+                        st.error(f"Graph risk analysis failed: HTTP {response.status_code}")
+                        st.code(response.text[:1500])
+                    else:
+                        st.session_state["graph_risk_result"] = response.json()
+                        st.session_state["graph_risk_address"] = address
+                except httpx.RequestError as exc:
+                    st.error(f"Could not connect to the FraudShield API: {exc}")
+                except ValueError:
+                    st.error("The API returned an unreadable response.")
+
+    result = st.session_state.get("graph_risk_result")
+    if not result:
+        st.info("Enter a Bitcoin address above to inspect its observed graph activity.")
+        c = st.columns(3)
+        c[0].markdown(
+            stat("◎", "mint", "Graph analysis", "Address-level", "Observed UTXO relationships"),
+            unsafe_allow_html=True,
+        )
+        c[1].markdown(
+            stat("⚑", "orange", "Risk indicators", "Evidence-based", "Explainable findings only"),
+            unsafe_allow_html=True,
+        )
+        c[2].markdown(
+            stat("◷", "purple", "Dataset coverage", "Local records", "Scope disclosed with every result"),
+            unsafe_allow_html=True,
+        )
+        return
+
+    address = result.get("address", st.session_state.get("graph_risk_address", ""))
+    scope = result.get("graph_scope") or {}
+    findings = result.get("findings") or []
+
+    st.divider()
+    st.subheader("Address overview")
+    st.code(address, language=None)
+
+    c = st.columns(3)
+    c[0].metric("Observed transactions", result.get("observed_transaction_count", 0))
+    c[1].metric("Stored graph transactions", scope.get("stored_transaction_count", "Unavailable"))
+    c[2].metric("Graph addresses", scope.get("graph_address_count", "Unavailable"))
+
+    st.subheader("Collected dataset scope")
+    c = st.columns(2)
+    c[0].metric("Network", str(result.get("network", "Unknown")).upper())
+    c[1].metric("Block height filter", scope.get("block_height_filter") or "Not specified")
+    st.caption(f"Dataset scope: {scope.get('dataset_scope', 'Unavailable')}")
+
+    st.subheader("Explainable graph findings")
+    st.metric("Indicators triggered", len(findings))
+
+    if findings:
+        for finding in findings:
+            title = finding.get("title") or finding.get("indicator_code") or "Graph finding"
+            severity = str(finding.get("severity", "informational")).lower()
+            description = finding.get("description", "No description supplied.")
+            category = finding.get("category", "Unspecified")
+
+            st.markdown(f"**{title}**")
+            st.caption(f"Category: {category.replace('_', ' ').title()} · Severity: {severity.title()}")
+
+            if severity in ("critical", "high"):
+                st.error(description)
+            elif severity in ("warning", "medium"):
+                st.warning(description)
+            else:
+                st.info(description)
+
+            evidence = finding.get("evidence") or {}
+            observed_count = evidence.get("distinct_observed_transaction_count")
+            threshold = evidence.get("threshold")
+
+            if observed_count is not None:
+                c = st.columns(2)
+                c[0].metric("Distinct observed transactions", observed_count)
+                c[1].metric("Configured activity threshold", threshold if threshold is not None else "Unavailable")
+
+            if finding.get("caveat"):
+                st.caption(f"Interpretation: {finding['caveat']}")
+
+            with st.expander("View supporting evidence"):
+                st.json(evidence)
+
+            st.divider()
+    else:
+        st.info("No configured graph indicators were triggered for this address in the collected dataset.")
+
+    st.subheader("Investigation limitations")
+    st.warning(
+        result.get(
+            "investigation_note",
+            "This analysis covers only transactions and UTXO relationships stored in FraudShield. "
+            "No findings do not establish that an address is safe.",
+        )
+    )
+    st.caption(
+        "High observed activity is not proof of fraud, illicit activity, identity or common ownership. "
+        "The current graph indicator is informational and is not a calibrated fraud score."
+    )
+
+    with st.expander("Full graph-risk API response"):
+        st.json(result)
+
+
 # ---------- right rail ----------
 @st.fragment(run_every="60s")
 def render_rail():
@@ -621,10 +776,27 @@ def render_rail():
 # ---------- layout ----------
 main_col, rail_col = st.columns([3.1, 1.1], gap="large")
 with main_col:
-    if active_page == "Network Monitoring":
-        render_monitor()
+    if active_page == "Transaction Investigation":
+        st.markdown(
+            '<div class="fs-h">Transaction investigation</div>'
+            '<div class="fs-sub">Trace transaction evidence, inputs, outputs, fees and connected UTXO activity.</div>',
+            unsafe_allow_html=True,
+        )
+        render_transaction_tab()
+
+    elif active_page == "Risk Intelligence":
+        render_risk_intelligence()
+
+    elif active_page == "AML & Sanctions Screening":
+        st.markdown(
+            '<div class="fs-h">AML & sanctions screening</div>'
+            '<div class="fs-sub">Screen Bitcoin addresses against the active OFAC sanctions snapshot and inspect source evidence.</div>',
+            unsafe_allow_html=True,
+        )
+        render_sanctions_tab()
+
     else:
-        render_investigations()
+        render_monitor()
     st.divider()
     st.caption("FraudShield AI | Bitcoin investigation prototype")
 with rail_col:
